@@ -1,0 +1,54 @@
+// chat_client.cpp - Multi-user TCP chat client (receiver thread + sender main thread)
+#include <atomic>
+#include <iostream>
+#include <string>
+#include <thread>
+#include "net.hpp"
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Usage: chat_client HOST PORT\n";
+        return 2;
+    }
+    try {
+        net::Runtime runtime;
+        net::Socket s = net::tcp_connect(argv[1], argv[2]);
+        std::atomic<bool> running{true};
+
+        std::thread rx([&]() {
+            std::string line_buf;
+            char buf[512];
+            while (running.load()) {
+                long long n = net::recv_some(s.get(), buf, sizeof buf);
+                if (n <= 0) break;
+                line_buf.append(buf, static_cast<size_t>(n));
+                size_t pos;
+                while ((pos = line_buf.find('\n')) != std::string::npos) {
+                    std::string msg = line_buf.substr(0, pos);
+                    line_buf.erase(0, pos + 1);
+                    if (!msg.empty() && msg.back() == '\r') msg.pop_back();
+                    std::cout << "\n" << msg << "\n> " << std::flush;
+                }
+            }
+            running.store(false);
+        });
+
+        std::string input;
+        while (running.load()) {
+            std::cout << "> " << std::flush;
+            if (!std::getline(std::cin, input)) break;
+            if (!running.load()) break;
+            std::string wire = input + "\n";
+            if (!net::send_all(s.get(), wire.data(), wire.size())) break;
+            if (input == "/quit") break;
+        }
+
+        running.store(false);
+        net::shutdown_send(s.get());
+        s.reset();
+        if (rx.joinable()) rx.join();
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << "\n";
+        return 1;
+    }
+}
